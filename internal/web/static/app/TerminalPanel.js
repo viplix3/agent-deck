@@ -153,7 +153,7 @@ export function TerminalPanel() {
       convertEol: false,
       cursorBlink: !mobile,
       disableStdin: false,
-      fontFamily: 'IBM Plex Mono, Menlo, Consolas, monospace',
+      fontFamily: "'MesloLGS NF', 'JetBrains Mono', 'IBM Plex Mono', Menlo, Consolas, monospace",
       fontSize: 13,
       // Issue #1682: replaces xterm's built-in OSC-8 activate handler, which
       // confirms on every link. Ours skips the confirm for `[web]
@@ -211,6 +211,19 @@ export function TerminalPanel() {
 
     if (container.offsetWidth && container.offsetHeight) {
       fitPreservingScroll(terminal, fitAddon)
+    }
+
+    // Refresh xterm glyph metrics and WebGL texture atlas once the self-hosted
+    // MesloLGS NF webfont finishes loading so Powerline/Nerd Font icons render crisply.
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.load?.('13px "MesloLGS NF"').catch(() => {})
+      document.fonts.ready.then(() => {
+        if (cancelled) return
+        terminal.clearTextureAtlas?.()
+        if (container.offsetWidth && container.offsetHeight) {
+          fitPreservingScroll(terminal, fitAddon)
+        }
+      }).catch(() => {})
     }
 
     // PERF-E: single AbortController for every listener registered in this
