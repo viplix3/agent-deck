@@ -20,7 +20,6 @@ var gzipContentTypes = []string{
 	"image/svg+xml",
 	"application/manifest+json",
 	"font/woff",
-	"font/woff2",
 	"application/wasm",
 }
 

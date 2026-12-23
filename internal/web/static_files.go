@@ -78,6 +78,19 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// unchanged. In prod mode, each placeholder resolves to the hashed
 	// output path emitted by bundle.go.
 	substituted := getWebAssets().SubstitutePlaceholders(string(index))
+	// In dev/embedded-source mode (unbundled /static/app/main.js), route
+	// through a build-versioned boot.js URL so browsers trapped on an older
+	// cache-first Service Worker miss the stale cache and upgrade cleanly
+	// before opening long-lived SSE streams.
+	if strings.Contains(substituted, `src="/static/app/main.js"`) {
+		if treeHash, err := s.staticTreeHash(); err == nil && treeHash != "" {
+			tag := treeHash
+			if len(tag) > 16 {
+				tag = tag[:16]
+			}
+			substituted = strings.Replace(substituted, `src="/static/app/main.js"`, `src="/static/app/boot.js?v=`+tag+`"`, 1)
+		}
+	}
 	substituted = strings.Replace(substituted, "{{PHONE_VIEW}}", strconv.FormatBool(s.cfg.PhoneView), 1)
 
 	// Defense-in-depth: prevent the auth token from leaking via the Referer

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -559,11 +560,194 @@ func TestTerminalNerdFontServedAndWired(t *testing.T) {
 	}
 	for _, want := range []string{
 		`'MesloLGS NF', 'JetBrains Mono', 'IBM Plex Mono', Menlo, Consolas, monospace`,
-		`document.fonts`,
+		`document.fonts.load('13px "MesloLGS NF"', '\ue0b0')`,
+		`document.fonts.load('bold 13px "MesloLGS NF"', '\ue0b0')`,
+		`Promise.allSettled`,
 		`clearTextureAtlas`,
+		`terminal.refresh`,
+		`window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })`,
+		`window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })`,
+		`document.addEventListener('visibilitychange', onTerminalVisibilityChange, { signal: controller.signal })`,
 	} {
 		if !strings.Contains(string(tp), want) {
 			t.Errorf("TerminalPanel.js missing %q", want)
+		}
+	}
+}
+
+func TestServiceWorker_BypassesStreamingRoutesAndExecutesCleanly(t *testing.T) {
+	swBytes, err := embeddedStaticFiles.ReadFile("static/sw.js")
+	if err != nil {
+		t.Fatalf("read sw.js: %v", err)
+	}
+	sw := string(swBytes)
+	if strings.Contains(sw, `"/static/index.html"`) {
+		t.Errorf("sw.js APP_SHELL_URLS must not pre-cache redirecting /static/index.html")
+	}
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const swSource = fs.readFileSync(process.argv[1], 'utf8').replace('{{SW_BUILD_ID}}', 'test-v2-abcdef0123456789');
+
+const listeners = {};
+const stored = new Map();
+let skipWaitingCalls = 0;
+let addAllCalls = [];
+const fakeCache = {
+  addAll: async (urls) => { addAllCalls.push(...urls); },
+  match: async (req) => stored.get(typeof req === 'string' ? req : req.url),
+  put: async (req, res) => { stored.set(typeof req === 'string' ? req : req.url, res); },
+};
+const caches = {
+  open: async () => fakeCache,
+  keys: async () => ['agentdeck-shell-old', 'agentdeck-shell-test-v2-abcdef0123456789'],
+  delete: async () => true,
+};
+class FakeResponse {
+  constructor(body, init = {}) {
+    this.body = body;
+    this.status = init.status ?? 200;
+    this.ok = this.status >= 200 && this.status < 300;
+    this.redirected = !!init.redirected;
+    this.headers = init.headers || {};
+  }
+  clone() { return new FakeResponse(this.body, { status: this.status, redirected: this.redirected, headers: this.headers }); }
+}
+let nextFetch = async () => new FakeResponse('ok', { status: 200 });
+const self = {
+  location: { origin: 'https://hub.example' },
+  addEventListener: (type, fn) => { listeners[type] = fn; },
+  skipWaiting: async () => { skipWaitingCalls += 1; },
+  clients: { claim: async () => {} },
+};
+vm.runInNewContext(swSource, {
+  self,
+  clients: self.clients,
+  caches,
+  URL,
+  JSON,
+  Response: FakeResponse,
+  fetch: (...args) => nextFetch(...args),
+  console,
+});
+
+(async () => {
+  const installWaits = [];
+  listeners.install({ waitUntil: (p) => installWaits.push(p) });
+  await Promise.all(installWaits);
+  assert.equal(skipWaitingCalls, 1, 'install must call skipWaiting');
+  assert.ok(!addAllCalls.includes('/static/index.html'), 'must not pre-cache /static/index.html');
+
+  for (const path of ['/events/menu', '/events/command-center', '/ws/session/abc', '/ws/remotes/pc1/sessions/abc']) {
+    let responded = false;
+    listeners.fetch({
+      request: { method: 'GET', url: 'https://hub.example' + path, mode: 'cors' },
+      respondWith: () => { responded = true; },
+    });
+    assert.equal(responded, false, 'sw.js must not intercept ' + path);
+  }
+
+  nextFetch = async () => { throw new Error('offline'); };
+  let apiPromise = null;
+  listeners.fetch({
+    request: { method: 'GET', url: 'https://hub.example/api/menu', mode: 'cors' },
+    respondWith: (p) => { apiPromise = p; },
+  });
+  assert.ok(apiPromise, '/api/menu must be intercepted for offline JSON fallback');
+  const apiRes = await apiPromise;
+  assert.equal(apiRes.status, 503);
+  assert.equal(JSON.parse(apiRes.body).error.code, 'SERVER_UNAVAILABLE');
+
+  nextFetch = async () => new FakeResponse('partial', { status: 206 });
+  let p206 = null;
+  listeners.fetch({
+    request: { method: 'GET', url: 'https://hub.example/static/fonts/partial.woff2', mode: 'cors' },
+    respondWith: (p) => { p206 = p; },
+  });
+  await p206;
+  assert.equal(stored.has('https://hub.example/static/fonts/partial.woff2'), false, 'must not cache 206');
+
+  nextFetch = async () => new FakeResponse('redir', { status: 200, redirected: true });
+  let pRedir = null;
+  listeners.fetch({
+    request: { method: 'GET', url: 'https://hub.example/static/redir.js', mode: 'cors' },
+    respondWith: (p) => { pRedir = p; },
+  });
+  await pRedir;
+  assert.equal(stored.has('https://hub.example/static/redir.js'), false, 'must not cache redirected response');
+
+  nextFetch = async () => new FakeResponse('fontbytes', { status: 200 });
+  let p200 = null;
+  listeners.fetch({
+    request: { method: 'GET', url: 'https://hub.example/static/fonts/MesloLGS-NF-Regular.woff2', mode: 'cors' },
+    respondWith: (p) => { p200 = p; },
+  });
+  await p200;
+  assert.equal(stored.has('https://hub.example/static/fonts/MesloLGS-NF-Regular.woff2'), true, 'must cache 200 font');
+})().catch((err) => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(nodePath, "-e", script, "static/sw.js")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sw.js behavior test failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestIndexUsesVersionedBootModuleInDevMode(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /: status %d", rr.Code)
+	}
+	treeHash, err := srv.staticTreeHash()
+	if err != nil {
+		t.Fatalf("staticTreeHash: %v", err)
+	}
+	wantTag := treeHash
+	if len(wantTag) > 16 {
+		wantTag = wantTag[:16]
+	}
+	wantSrc := fmt.Sprintf(`src="/static/app/boot.js?v=%s"`, wantTag)
+	if !strings.Contains(rr.Body.String(), wantSrc) {
+		t.Errorf("handleIndex body missing %s (needed to break stale v1 SW caches)", wantSrc)
+	}
+
+	bootBytes, err := embeddedStaticFiles.ReadFile("static/app/boot.js")
+	if err != nil {
+		t.Fatalf("read static/app/boot.js: %v", err)
+	}
+	boot := string(bootBytes)
+	for _, want := range []string{
+		`import('./main.js')`,
+		`agentdeck-shell-`,
+		`caches.delete`,
+		`controllerchange`,
+	} {
+		if !strings.Contains(boot, want) {
+			t.Errorf("boot.js missing %q", want)
+		}
+	}
+}
+
+func TestMainJS_RecoversStalledMobileSSE(t *testing.T) {
+	mainBytes, err := embeddedStaticFiles.ReadFile("static/app/main.js")
+	if err != nil {
+		t.Fatalf("read static/app/main.js: %v", err)
+	}
+	src := string(mainBytes)
+	for _, want := range []string{
+		`source.addEventListener('open'`,
+		`window.addEventListener('pageshow'`,
+		`EventSource.CONNECTING`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("main.js missing mobile SSE recovery piece %q", want)
 		}
 	}
 }

@@ -54,6 +54,7 @@ let _sseRecoveryAbort = null
 let _sseRecoveryGeneration = 0
 let _sseRecoveryAttempt = 0
 let _sseTerminalFailures = new WeakSet()
+let _sseHiddenAt = 0
 
 function closedSSESources(includeTerminal = false) {
   const closed = []
@@ -149,7 +150,25 @@ function markSSEHealthy() {
   if (closedSSESources().length === 0) _sseRecoveryAttempt = 0
 }
 
-function wakeSSERecovery() {
+function wakeSSERecovery(force = false) {
+  if (!_menuSource && !_ccSource) return
+  // Mobile browsers often leave suspended or broken SSE streams in CONNECTING
+  // (or half-open OPEN across sleep/bfcache) instead of CLOSED. Recycle those
+  // on wake so the topbar/footer status does not stay stuck on disconnected.
+  if (
+    _menuSource &&
+    _menuSource.readyState !== EventSource.CLOSED &&
+    (force || _menuSource.readyState === EventSource.CONNECTING || connectionSignal.value !== 'connected')
+  ) {
+    _menuSource.close()
+  }
+  if (
+    _ccSource &&
+    _ccSource.readyState !== EventSource.CLOSED &&
+    (force || _ccSource.readyState === EventSource.CONNECTING)
+  ) {
+    _ccSource.close()
+  }
   if (closedSSESources(true).length === 0) return
   _sseRecoveryGeneration += 1
   if (_sseRecoveryTimer) clearTimeout(_sseRecoveryTimer)
@@ -171,6 +190,11 @@ export function startSSE() {
 
   const source = new EventSource(url)
   _menuSource = source
+
+  source.addEventListener('open', () => {
+    markSSEHealthy()
+    connectionSignal.value = 'connected'
+  })
 
   // CRITICAL: The Go server emits SSE events with event type "menu"
   // (see handlers_events.go: writeSSEEvent(w, flusher, "menu", snapshot))
@@ -283,9 +307,20 @@ export function startCommandCenterSSE() {
   // stream; we don't flip it here to avoid fighting the menu reconnect logic.
 }
 
-window.addEventListener('online', wakeSSERecovery)
+window.addEventListener('online', () => wakeSSERecovery(false))
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) wakeSSERecovery(true)
+})
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') wakeSSERecovery()
+  if (document.visibilityState === 'hidden') {
+    _sseHiddenAt = Date.now()
+    return
+  }
+  if (document.visibilityState === 'visible') {
+    const hiddenMs = _sseHiddenAt ? Date.now() - _sseHiddenAt : 0
+    _sseHiddenAt = 0
+    wakeSSERecovery(hiddenMs >= 15000)
+  }
 })
 
 // ---------- Initial menu load + SSE kick-off ----------

@@ -215,15 +215,24 @@ export function TerminalPanel() {
 
     // Refresh xterm glyph metrics and WebGL texture atlas once the self-hosted
     // MesloLGS NF webfont finishes loading so Powerline/Nerd Font icons render crisply.
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      document.fonts.load?.('13px "MesloLGS NF"').catch(() => {})
-      document.fonts.ready.then(() => {
+    // Await document.fonts.load() explicitly (not only document.fonts.ready, which
+    // may already be resolved during SPA navigation before the webfont decodes).
+    if (typeof document !== 'undefined' && document.fonts) {
+      const fontLoads = typeof document.fonts.load === 'function'
+        ? [
+            document.fonts.load('13px "MesloLGS NF"', '\ue0b0'),
+            document.fonts.load('bold 13px "MesloLGS NF"', '\ue0b0'),
+          ]
+        : []
+      if (document.fonts.ready) fontLoads.push(document.fonts.ready)
+      Promise.allSettled(fontLoads).then(() => {
         if (cancelled) return
         terminal.clearTextureAtlas?.()
+        if (terminal.rows > 0) terminal.refresh?.(0, terminal.rows - 1)
         if (container.offsetWidth && container.offsetHeight) {
           fitPreservingScroll(terminal, fitAddon)
         }
-      }).catch(() => {})
+      })
     }
 
     // PERF-E: single AbortController for every listener registered in this
@@ -522,6 +531,31 @@ export function TerminalPanel() {
       ws.addEventListener('error', onWsError, { signal: controller.signal })
       ws.addEventListener('close', onWsClose, { signal: controller.signal })
     }
+
+    function wakeTerminalWS() {
+      if (cancelled || !ctx.wsReconnectEnabled) return
+      if (ctx.ws && ctx.ws.readyState === WebSocket.OPEN) {
+        try { ctx.ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {}
+        return
+      }
+      if (!ctx.ws) {
+        if (ctx.reconnectTimer) {
+          clearTimeout(ctx.reconnectTimer)
+          ctx.reconnectTimer = null
+        }
+        ctx.reconnectAttempt = 0
+        connectWS(true)
+      }
+    }
+    function onTerminalPageShow(event) {
+      if (event.persisted) wakeTerminalWS()
+    }
+    function onTerminalVisibilityChange() {
+      if (document.visibilityState === 'visible') wakeTerminalWS()
+    }
+    window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })
+    window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })
+    document.addEventListener('visibilitychange', onTerminalVisibilityChange, { signal: controller.signal })
 
     connectWS(false)
     if (!mobile) terminal.focus()

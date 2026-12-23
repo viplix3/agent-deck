@@ -94,6 +94,28 @@ func TestMiddleware_DoesNotGzipEventStream(t *testing.T) {
 	}
 }
 
+func TestMiddleware_DoesNotGzipWoff2(t *testing.T) {
+	body := bytes.Repeat([]byte("wOF2"), 1024) // 4 KB (> 1 KB threshold)
+	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "font/woff2")
+		_, _ = w.Write(body)
+	})
+	srv := httptest.NewServer(gzipAndCacheStatic(stub))
+	defer srv.Close()
+
+	req, _ := http.NewRequest("GET", srv.URL+"/static/fonts/MesloLGS-NF-Regular.woff2", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if ce := resp.Header.Get("Content-Encoding"); ce == "gzip" {
+		t.Errorf("font/woff2 is already compressed and must NOT be gzipped")
+	}
+}
+
 func TestMiddleware_SkipsGzipBelowMinSize(t *testing.T) {
 	body := "small" // < 1 KB
 	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
