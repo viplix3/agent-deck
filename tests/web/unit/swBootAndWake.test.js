@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import vm from 'node:vm'
-import { upgradeStaleServiceWorker } from '../../../internal/web/static/app/boot.js'
+import { upgradeStaleServiceWorker, bootApp } from '../../../internal/web/static/app/boot.js'
 import { shouldRecycleSSESource, isHiddenHideStale } from '../../../internal/web/static/app/sseWake.js'
 
 const swSource = readFileSync(resolve(import.meta.dirname, '../../../internal/web/static/sw.js'), 'utf8')
@@ -111,20 +111,30 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     }
   })
 
-  it('serves precached boot.js offline for versioned ?v= URLs and skips caching 206/redirected', async () => {
+  it('fetches versioned boot.js?v= online, falls back to precached boot.js offline, and skips caching 206/redirected', async () => {
     const sw = loadSW()
     const waits = []
     sw.listeners.install({ waitUntil: (p) => waits.push(p) })
     sw.resolveAddAll()
     await Promise.all(waits)
 
-    sw.setFetch(async () => { throw new Error('offline') })
-    let bootPromise = null
+    // Online: a new ?v= tag MUST bypass the unversioned precached /static/app/boot.js
+    sw.setFetch(async () => new sw.FakeResponse('fresh:boot-v2', { status: 200 }))
+    let onlineBootPromise = null
     sw.listeners.fetch({
-      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=abcdef0123456789', mode: 'cors' },
-      respondWith: (p) => { bootPromise = p },
+      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=newtag2222222222', mode: 'cors' },
+      respondWith: (p) => { onlineBootPromise = p },
     })
-    expect((await bootPromise).body).toBe('cached:/static/app/boot.js')
+    expect((await onlineBootPromise).body).toBe('fresh:boot-v2')
+
+    // Offline: an unseen ?v= tag falls back to precached /static/app/boot.js via ignoreSearch
+    sw.setFetch(async () => { throw new Error('offline') })
+    let offlineBootPromise = null
+    sw.listeners.fetch({
+      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=offline333333333', mode: 'cors' },
+      respondWith: (p) => { offlineBootPromise = p },
+    })
+    expect((await offlineBootPromise).body).toBe('cached:/static/app/boot.js')
 
     sw.setFetch(async () => new sw.FakeResponse('part', { status: 206 }))
     let p206 = null
@@ -213,6 +223,51 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(await upgradeStaleServiceWorker(env)).toBe(true)
     expect(stats().reloads).toBe(1)
     expect(stats().saved).toBe('abcdef0123456789')
+  })
+
+  it('loads main.js even when sessionStorage or caches getters throw SecurityError', async () => {
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+    const prevCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get() { throw new Error('SecurityError: Access is denied for this document.') },
+    })
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      get() { throw new Error('SecurityError: CacheStorage blocked.') },
+    })
+    try {
+      let mainLoaded = 0
+      await bootApp({
+        buildTag: 'abcdef0123456789',
+        nav: { onLine: true, serviceWorker: { controller: null } },
+        loc: { reload: () => {} },
+        loadMain: () => { mainLoaded += 1; return 'loaded' },
+      })
+      expect(mainLoaded).toBe(1)
+    } finally {
+      if (prevStorage) Object.defineProperty(globalThis, 'sessionStorage', prevStorage)
+      else delete globalThis.sessionStorage
+      if (prevCaches) Object.defineProperty(globalThis, 'caches', prevCaches)
+      else delete globalThis.caches
+    }
+  })
+
+  it('loads main.js even if an unexpected getter throws during upgrade check', async () => {
+    let mainLoaded = 0
+    const badNav = {
+      onLine: true,
+      get serviceWorker() { throw new Error('unexpected SW access failure') },
+    }
+    await bootApp({
+      buildTag: 'abcdef0123456789',
+      nav: badNav,
+      cacheStorage: { keys: async () => [] },
+      storage: { getItem: () => null, setItem: () => {} },
+      loc: { reload: () => {} },
+      loadMain: () => { mainLoaded += 1; return 'loaded' },
+    })
+    expect(mainLoaded).toBe(1)
   })
 })
 

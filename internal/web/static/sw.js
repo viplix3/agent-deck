@@ -244,7 +244,7 @@ async function handleRuntimeRequest(req, pathname) {
 
 async function handleShellAsset(req) {
   const cache = await caches.open(SHELL_CACHE)
-  const cached = await cache.match(req, { ignoreSearch: true })
+  const cached = await cache.match(req)
   if (cached) {
     return cached
   }
@@ -256,6 +256,10 @@ async function handleShellAsset(req) {
     }
     return fresh
   } catch (_err) {
+    const offlineMatch = await cache.match(req, { ignoreSearch: true })
+    if (offlineMatch) {
+      return offlineMatch
+    }
     const fallback = await cache.match("/")
     if (fallback) {
       return fallback

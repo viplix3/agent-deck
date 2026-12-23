@@ -11,11 +11,27 @@ function currentBuildTag() {
   }
 }
 
+function defaultCaches() {
+  try {
+    return typeof caches !== 'undefined' ? caches : undefined
+  } catch (_e) {
+    return undefined
+  }
+}
+
+function defaultSessionStorage() {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : undefined
+  } catch (_e) {
+    return undefined
+  }
+}
+
 export async function upgradeStaleServiceWorker({
   buildTag = currentBuildTag(),
   nav = typeof navigator !== 'undefined' ? navigator : undefined,
-  cacheStorage = typeof caches !== 'undefined' ? caches : undefined,
-  storage = typeof sessionStorage !== 'undefined' ? sessionStorage : undefined,
+  cacheStorage = defaultCaches(),
+  storage = defaultSessionStorage(),
   loc = typeof window !== 'undefined' ? window.location : undefined,
   timeoutMs = UPDATE_TIMEOUT_MS,
 } = {}) {
@@ -72,8 +88,15 @@ export async function upgradeStaleServiceWorker({
   return true
 }
 
+export function bootApp({ loadMain = () => import('./main.js'), ...opts } = {}) {
+  return upgradeStaleServiceWorker(opts)
+    .catch(() => false)
+    .then((reloading) => {
+      if (!reloading) return loadMain()
+      return undefined
+    })
+}
+
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  upgradeStaleServiceWorker().then((reloading) => {
-    if (!reloading) return import('./main.js')
-  })
+  bootApp()
 }

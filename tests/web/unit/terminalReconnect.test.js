@@ -137,12 +137,25 @@ describe('terminalReconnect: mobile wake and pong deadline', () => {
     expect(timerFired).toBe(false)
   })
 
-  it('OPEN ws sends ping and stays open when pong clears the timer, or closes on deadline', async () => {
+  it('OPEN ws that is not yet attached returns pending without pinging or closing', async () => {
+    const { wakeTerminalConnection } = await reconnect()
+    const sent = []
+    let closed = 0
+    const attachingWS = { readyState: 1, send: (m) => sent.push(m), close: () => { closed += 1 } }
+    const ctx = { ws: attachingWS, terminalAttached: false, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(ctx, () => {}, { timeoutMs: 25 })).toBe('pending')
+    expect(sent).toEqual([])
+    expect(ctx.pongTimer).toBeNull()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closed).toBe(0)
+  })
+
+  it('attached OPEN ws sends ping and stays open when pong clears the timer, or closes on deadline', async () => {
     const { wakeTerminalConnection, clearTerminalPongTimer } = await reconnect()
     const sent = []
     let closed = 0
     const healthyWS = { readyState: 1, send: (m) => sent.push(m), close: () => { closed += 1 } }
-    const healthyCtx = { ws: healthyWS, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    const healthyCtx = { ws: healthyWS, terminalAttached: true, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
     expect(wakeTerminalConnection(healthyCtx, () => {}, { timeoutMs: 30 })).toBe('pinged')
     expect(sent).toEqual([JSON.stringify({ type: 'ping' })])
     clearTerminalPongTimer(healthyCtx)
@@ -151,7 +164,7 @@ describe('terminalReconnect: mobile wake and pong deadline', () => {
 
     let deadClosed = 0
     const deadWS = { readyState: 1, send: () => {}, close: () => { deadClosed += 1 } }
-    const deadCtx = { ws: deadWS, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    const deadCtx = { ws: deadWS, terminalAttached: true, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
     expect(wakeTerminalConnection(deadCtx, () => {}, { timeoutMs: 25 })).toBe('pinged')
     await new Promise((r) => setTimeout(r, 60))
     expect(deadClosed).toBe(1)

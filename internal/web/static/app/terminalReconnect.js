@@ -68,6 +68,10 @@ export function wakeTerminalConnection(
 ) {
   if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
   if (ctx.ws && ctx.ws.readyState === openState) {
+    // Do not ping or tear down a socket that is still completing its initial
+    // attach (for example a remote SSH handshake before the server starts its
+    // WS read loop).
+    if (!ctx.terminalAttached) return 'pending'
     const ws = ctx.ws
     try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
       clearTerminalPongTimer(ctx)
