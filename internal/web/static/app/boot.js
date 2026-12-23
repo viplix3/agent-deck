@@ -83,7 +83,15 @@ export async function upgradeStaleServiceWorker({
     // Still reload once below so the cleared shell cache repopulates fresh.
   }
 
-  try { storage.setItem(RELOAD_KEY, buildTag) } catch (_e) {}
+  // Fail closed if sessionStorage cannot persist the one-reload-per-build
+  // sentinel (for example quota exceeded or legacy private mode), otherwise
+  // an old SW pinned by another tab could trigger a reload loop.
+  try {
+    storage.setItem(RELOAD_KEY, buildTag)
+    if (storage.getItem(RELOAD_KEY) !== buildTag) return false
+  } catch (_e) {
+    return false
+  }
   loc.reload()
   return true
 }

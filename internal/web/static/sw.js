@@ -202,7 +202,16 @@ self.addEventListener("notificationclick", (event) => {
 
 async function handleNavigate(req) {
   try {
-    return await fetch(req)
+    const fresh = await fetch(req)
+    if (fresh && fresh.status === 200 && !fresh.redirected) {
+      try {
+        if (new URL(req.url).pathname === "/") {
+          const cache = await caches.open(SHELL_CACHE)
+          cache.put("/", fresh.clone())
+        }
+      } catch (_cacheErr) {}
+    }
+    return fresh
   } catch (_err) {
     const cache = await caches.open(SHELL_CACHE)
     const cached = await cache.match("/")

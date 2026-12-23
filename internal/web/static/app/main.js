@@ -159,6 +159,7 @@ function wakeSSERecovery(force = false) {
   const conn = connectionSignal.value
   if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force })) {
     _menuSource.close()
+    connectionSignal.value = 'connecting'
   }
   if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force })) {
     _ccSource.close()

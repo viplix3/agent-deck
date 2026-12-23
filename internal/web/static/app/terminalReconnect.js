@@ -67,6 +67,14 @@ export function wakeTerminalConnection(
   { cancelled = false, openState = 1, timeoutMs = WAKE_PONG_TIMEOUT_MS } = {},
 ) {
   if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
+  const reconnectNow = () => {
+    if (ctx.reconnectTimer) {
+      clearTimeout(ctx.reconnectTimer)
+      ctx.reconnectTimer = null
+    }
+    ctx.reconnectAttempt = 0
+    connectWS(true)
+  }
   if (ctx.ws && ctx.ws.readyState === openState) {
     // Do not ping or tear down a socket that is still completing its initial
     // attach (for example a remote SSH handshake before the server starts its
@@ -75,26 +83,25 @@ export function wakeTerminalConnection(
     const ws = ctx.ws
     try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
       clearTerminalPongTimer(ctx)
-      try { ws.close() } catch (_e2) {}
-      return 'closed'
+      reconnectNow()
+      return 'reconnecting'
     }
     if (!ctx.pongTimer) {
       ctx.pongTimer = setTimeout(() => {
         ctx.pongTimer = null
-        if (ctx.ws === ws) {
-          try { ws.close() } catch (_e) {}
+        // On a half-open TCP socket, ws.close() alone waits up to ~60s for a
+        // server Close frame before firing close. Call connectWS(true) directly
+        // so it closes/replaces ctx.ws immediately (the old socket's onWsClose
+        // exits on its ctx.ws !== ws guard).
+        if (ctx.ws === ws && ctx.wsReconnectEnabled) {
+          reconnectNow()
         }
       }, timeoutMs)
     }
     return 'pinged'
   }
   if (!ctx.ws) {
-    if (ctx.reconnectTimer) {
-      clearTimeout(ctx.reconnectTimer)
-      ctx.reconnectTimer = null
-    }
-    ctx.reconnectAttempt = 0
-    connectWS(true)
+    reconnectNow()
     return 'reconnecting'
   }
   return 'pending'

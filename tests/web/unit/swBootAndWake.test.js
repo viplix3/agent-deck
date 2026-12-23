@@ -1,9 +1,12 @@
 // unit/swBootAndWake.test.js -- behavioral tests for sw.js streaming bypass,
 // boot.js one-reload-per-build guard, and sseWake.js mobile wake decisions.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import vm from 'node:vm'
+
+vi.mock('../../../internal/web/static/app/main.js', () => ({}))
+
 import { upgradeStaleServiceWorker, bootApp } from '../../../internal/web/static/app/boot.js'
 import { shouldRecycleSSESource, isHiddenHideStale } from '../../../internal/web/static/app/sseWake.js'
 
@@ -223,6 +226,16 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(await upgradeStaleServiceWorker(env)).toBe(true)
     expect(stats().reloads).toBe(1)
     expect(stats().saved).toBe('abcdef0123456789')
+  })
+
+  it('skips reload when sessionStorage.setItem throws so a reload loop cannot occur', async () => {
+    const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
+    env.storage = {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError') },
+    }
+    expect(await upgradeStaleServiceWorker(env)).toBe(false)
+    expect(stats().reloads).toBe(0)
   })
 
   it('loads main.js even when sessionStorage or caches getters throw SecurityError', async () => {
