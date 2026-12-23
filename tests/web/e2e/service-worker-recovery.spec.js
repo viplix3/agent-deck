@@ -1,6 +1,7 @@
-// e2e/service-worker-recovery.spec.js -- network-loss recovery through the
-// production service worker. EventSource only retries network failures; a
-// synthetic HTTP error permanently closes the stream.
+// e2e/service-worker-recovery.spec.js -- network-loss recovery alongside the
+// production service worker. sw.js lets /events/* bypass directly to the
+// network so EventSource only retries native network failures and never pins
+// an old worker in "waiting".
 
 import { test, expect } from '@playwright/test'
 import { expandSeededCollapsedGroups } from '../helpers/seededSidebar.js'

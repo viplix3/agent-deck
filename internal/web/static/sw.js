@@ -6,8 +6,8 @@ const SHELL_CACHE = CACHE_VERSION
 const APP_SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
-  "/static/index.html",
   "/static/styles.css",
+  "/static/app/boot.js",
   "/static/app/main.js",
   "/static/icons/logo.svg",
 ]
@@ -16,9 +16,11 @@ const DEFAULT_NOTIFICATION_ICON = "/static/icons/logo.svg"
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(APP_SHELL_URLS)),
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(APP_SHELL_URLS))
+      .then(() => self.skipWaiting()),
   )
-  self.skipWaiting()
 })
 
 self.addEventListener("activate", (event) => {
@@ -57,11 +59,18 @@ self.addEventListener("fetch", (event) => {
     return
   }
 
+  // Never intercept long-lived EventSource (/events/) or WebSocket (/ws/)
+  // streams inside the Service Worker: holding open streaming FetchEvents
+  // deadlocks newer SW versions in "waiting" even after skipWaiting(), and
+  // mobile OS worker suspension tears down SW-proxied SSE streams.
   if (
-    url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/events/") ||
     url.pathname.startsWith("/ws/")
   ) {
+    return
+  }
+
+  if (url.pathname.startsWith("/api/")) {
     event.respondWith(handleRuntimeRequest(req, url.pathname))
     return
   }
@@ -193,10 +202,19 @@ self.addEventListener("notificationclick", (event) => {
 
 async function handleNavigate(req) {
   try {
-    return await fetch(req)
+    const fresh = await fetch(req)
+    if (fresh && fresh.status === 200 && !fresh.redirected) {
+      try {
+        if (new URL(req.url).pathname === "/") {
+          const cache = await caches.open(SHELL_CACHE)
+          cache.put("/", fresh.clone())
+        }
+      } catch (_cacheErr) {}
+    }
+    return fresh
   } catch (_err) {
     const cache = await caches.open(SHELL_CACHE)
-    const cached = (await cache.match("/")) || (await cache.match("/static/index.html"))
+    const cached = await cache.match("/")
     if (cached) {
       return cached
     }
@@ -214,12 +232,6 @@ async function handleRuntimeRequest(req, pathname) {
   try {
     return await fetch(req)
   } catch (_err) {
-    if (pathname.startsWith("/events/")) {
-      // EventSource retries network failures, but a synthetic HTTP error
-      // permanently closes the stream and strands its application singleton.
-      throw _err
-    }
-
     if (pathname.startsWith("/api/")) {
       return new Response(
         JSON.stringify({
@@ -248,11 +260,15 @@ async function handleShellAsset(req) {
 
   try {
     const fresh = await fetch(req)
-    if (fresh && fresh.ok) {
+    if (fresh && fresh.status === 200 && !fresh.redirected) {
       cache.put(req, fresh.clone())
     }
     return fresh
   } catch (_err) {
+    const offlineMatch = await cache.match(req, { ignoreSearch: true })
+    if (offlineMatch) {
+      return offlineMatch
+    }
     const fallback = await cache.match("/")
     if (fallback) {
       return fallback
