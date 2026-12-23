@@ -47,3 +47,51 @@ export function shouldReattach(prev, next, halted) {
   if (next.started !== prev.started) return true
   return isLiveStatus(next.status) && !isLiveStatus(prev.status)
 }
+
+export const WAKE_PONG_TIMEOUT_MS = 4000
+
+export function clearTerminalPongTimer(ctx) {
+  if (ctx && ctx.pongTimer) {
+    clearTimeout(ctx.pongTimer)
+    ctx.pongTimer = null
+  }
+}
+
+// wakeTerminalConnection recovers a terminal WebSocket after mobile sleep,
+// network change, or bfcache restore: reconnects immediately if waiting on
+// backoff, or sends a ping with a bounded pong deadline to detect half-open
+// sockets that still report OPEN.
+export function wakeTerminalConnection(
+  ctx,
+  connectWS,
+  { cancelled = false, openState = 1, timeoutMs = WAKE_PONG_TIMEOUT_MS } = {},
+) {
+  if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
+  if (ctx.ws && ctx.ws.readyState === openState) {
+    const ws = ctx.ws
+    try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
+      clearTerminalPongTimer(ctx)
+      try { ws.close() } catch (_e2) {}
+      return 'closed'
+    }
+    if (!ctx.pongTimer) {
+      ctx.pongTimer = setTimeout(() => {
+        ctx.pongTimer = null
+        if (ctx.ws === ws) {
+          try { ws.close() } catch (_e) {}
+        }
+      }, timeoutMs)
+    }
+    return 'pinged'
+  }
+  if (!ctx.ws) {
+    if (ctx.reconnectTimer) {
+      clearTimeout(ctx.reconnectTimer)
+      ctx.reconnectTimer = null
+    }
+    ctx.reconnectAttempt = 0
+    connectWS(true)
+    return 'reconnecting'
+  }
+  return 'pending'
+}

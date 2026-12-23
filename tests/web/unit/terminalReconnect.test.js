@@ -113,3 +113,47 @@ describe('terminalReconnect: one stopped-then-started sequence', () => {
     expect(n).toBe(0)
   })
 })
+
+describe('terminalReconnect: mobile wake and pong deadline', () => {
+  it('null ws with pending backoff cancels timer, resets attempt, and reconnects immediately', async () => {
+    const { wakeTerminalConnection } = await reconnect()
+    let connected = 0
+    let timerFired = false
+    const ctx = {
+      ws: null,
+      wsReconnectEnabled: true,
+      reconnectAttempt: 4,
+      reconnectTimer: setTimeout(() => { timerFired = true }, 200),
+      pongTimer: null,
+    }
+    expect(wakeTerminalConnection(ctx, (reconnecting) => {
+      expect(reconnecting).toBe(true)
+      connected += 1
+    })).toBe('reconnecting')
+    expect(ctx.reconnectTimer).toBeNull()
+    expect(ctx.reconnectAttempt).toBe(0)
+    expect(connected).toBe(1)
+    await new Promise((r) => setTimeout(r, 250))
+    expect(timerFired).toBe(false)
+  })
+
+  it('OPEN ws sends ping and stays open when pong clears the timer, or closes on deadline', async () => {
+    const { wakeTerminalConnection, clearTerminalPongTimer } = await reconnect()
+    const sent = []
+    let closed = 0
+    const healthyWS = { readyState: 1, send: (m) => sent.push(m), close: () => { closed += 1 } }
+    const healthyCtx = { ws: healthyWS, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(healthyCtx, () => {}, { timeoutMs: 30 })).toBe('pinged')
+    expect(sent).toEqual([JSON.stringify({ type: 'ping' })])
+    clearTerminalPongTimer(healthyCtx)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closed).toBe(0)
+
+    let deadClosed = 0
+    const deadWS = { readyState: 1, send: () => {}, close: () => { deadClosed += 1 } }
+    const deadCtx = { ws: deadWS, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(deadCtx, () => {}, { timeoutMs: 25 })).toBe('pinged')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(deadClosed).toBe(1)
+  })
+})

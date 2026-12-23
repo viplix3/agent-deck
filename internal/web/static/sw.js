@@ -7,6 +7,7 @@ const APP_SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
   "/static/styles.css",
+  "/static/app/boot.js",
   "/static/app/main.js",
   "/static/icons/logo.svg",
 ]
@@ -222,12 +223,6 @@ async function handleRuntimeRequest(req, pathname) {
   try {
     return await fetch(req)
   } catch (_err) {
-    if (pathname.startsWith("/events/")) {
-      // EventSource retries network failures, but a synthetic HTTP error
-      // permanently closes the stream and strands its application singleton.
-      throw _err
-    }
-
     if (pathname.startsWith("/api/")) {
       return new Response(
         JSON.stringify({
@@ -249,7 +244,7 @@ async function handleRuntimeRequest(req, pathname) {
 
 async function handleShellAsset(req) {
   const cache = await caches.open(SHELL_CACHE)
-  const cached = await cache.match(req)
+  const cached = await cache.match(req, { ignoreSearch: true })
   if (cached) {
     return cached
   }

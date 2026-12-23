@@ -1,6 +1,6 @@
 // boot.js -- upgrades stale Service Workers before main.js opens SSE streams,
 // then imports ./main.js at its canonical URL so module singletons stay shared.
-const RELOAD_KEY = 'agentdeck.swBuildReload'
+export const RELOAD_KEY = 'agentdeck.swBuildReload'
 const UPDATE_TIMEOUT_MS = 1200
 
 function currentBuildTag() {
@@ -11,23 +11,29 @@ function currentBuildTag() {
   }
 }
 
-async function upgradeStaleServiceWorker() {
-  const buildTag = currentBuildTag()
+export async function upgradeStaleServiceWorker({
+  buildTag = currentBuildTag(),
+  nav = typeof navigator !== 'undefined' ? navigator : undefined,
+  cacheStorage = typeof caches !== 'undefined' ? caches : undefined,
+  storage = typeof sessionStorage !== 'undefined' ? sessionStorage : undefined,
+  loc = typeof window !== 'undefined' ? window.location : undefined,
+  timeoutMs = UPDATE_TIMEOUT_MS,
+} = {}) {
   if (!buildTag) return false
-  if (typeof navigator === 'undefined' || navigator.onLine === false) return false
-  if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) {
+  if (!nav || nav.onLine === false) return false
+  if (!nav.serviceWorker || !nav.serviceWorker.controller) {
     return false
   }
-  if (typeof caches === 'undefined') return false
+  if (!cacheStorage || !storage || !loc) return false
   try {
-    if (sessionStorage.getItem(RELOAD_KEY) === buildTag) return false
+    if (storage.getItem(RELOAD_KEY) === buildTag) return false
   } catch (_e) {
     return false
   }
 
   let staleKeys = []
   try {
-    const keys = await caches.keys()
+    const keys = await cacheStorage.keys()
     staleKeys = keys.filter((k) => k.startsWith('agentdeck-shell-') && !k.includes(buildTag))
   } catch (_e) {
     return false
@@ -38,7 +44,7 @@ async function upgradeStaleServiceWorker() {
   // "active" by an open /events/* FetchEvent in another tab, reloading once
   // fetches fresh CSS, JS, and webfonts instead of stale cached copies.
   try {
-    await Promise.all(staleKeys.map((k) => caches.delete(k)))
+    await Promise.all(staleKeys.map((k) => cacheStorage.delete(k)))
   } catch (_e) {}
 
   try {
@@ -48,24 +54,26 @@ async function upgradeStaleServiceWorker() {
         if (timer) clearTimeout(timer)
         resolve(true)
       }
-      navigator.serviceWorker.addEventListener('controllerchange', onChange, { once: true })
+      nav.serviceWorker.addEventListener('controllerchange', onChange, { once: true })
       timer = setTimeout(() => {
-        navigator.serviceWorker.removeEventListener('controllerchange', onChange)
+        nav.serviceWorker.removeEventListener('controllerchange', onChange)
         resolve(false)
-      }, UPDATE_TIMEOUT_MS)
+      }, timeoutMs)
     })
-    const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' })
+    const reg = await nav.serviceWorker.register('/sw.js', { scope: '/' })
     reg.update().catch(() => {})
     await switched
   } catch (_e) {
     // Still reload once below so the cleared shell cache repopulates fresh.
   }
 
-  try { sessionStorage.setItem(RELOAD_KEY, buildTag) } catch (_e) {}
-  window.location.reload()
+  try { storage.setItem(RELOAD_KEY, buildTag) } catch (_e) {}
+  loc.reload()
   return true
 }
 
-upgradeStaleServiceWorker().then((reloading) => {
-  if (!reloading) return import('./main.js')
-})
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  upgradeStaleServiceWorker().then((reloading) => {
+    if (!reloading) return import('./main.js')
+  })
+}

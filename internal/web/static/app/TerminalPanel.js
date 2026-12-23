@@ -12,7 +12,10 @@ import { installTerminalTouch } from './terminalTouch.js'
 import { fitPreservingScroll } from './terminalFit.js'
 import { registerOsc52Handler, trackTerminalGestures } from './terminalClipboard.js'
 import { createTerminalLinkHandler, createPlainUrlLinkProvider, installModifierClickLinks } from './terminalLinks.js'
-import { observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted } from './terminalReconnect.js'
+import {
+  observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted,
+  wakeTerminalConnection, clearTerminalPongTimer,
+} from './terminalReconnect.js'
 import { parseRemoteSessionKey } from './phoneList.js'
 
 // xterm and its addons are ~145 KB gzipped and only needed once a session is
@@ -82,6 +85,7 @@ export function TerminalPanel() {
     const ctx = ctxRef.current
     if (!ctx) return
     if (ctx.reconnectTimer) clearTimeout(ctx.reconnectTimer)
+    clearTerminalPongTimer(ctx)
     if (ctx.ws) { ctx.ws.close(); ctx.ws = null }
     if (ctx.resizeObserver) ctx.resizeObserver.disconnect()
     if (ctx.controller) ctx.controller.abort()
@@ -272,6 +276,7 @@ export function TerminalPanel() {
       controller,
       decoder: new TextDecoder(),
       reconnectTimer: null,
+      pongTimer: null,
       reconnectAttempt: 0,
       wsReconnectEnabled: true,
       terminalAttached: false,
@@ -440,6 +445,7 @@ export function TerminalPanel() {
       }
       function onWsMessage(event) {
         if (ctx.ws !== ws) return
+        clearTerminalPongTimer(ctx)
         if (typeof event.data === 'string') {
           try {
             const payload = JSON.parse(event.data)
@@ -509,6 +515,7 @@ export function TerminalPanel() {
       }
       function onWsClose() {
         if (ctx.ws !== ws) return
+        clearTerminalPongTimer(ctx)
         ctx.ws = null
         ctx.terminalAttached = false
         if (ctx.pendingRestartUntil && Date.now() <= ctx.pendingRestartUntil && !ctx.reattachQueued) {
@@ -533,19 +540,7 @@ export function TerminalPanel() {
     }
 
     function wakeTerminalWS() {
-      if (cancelled || !ctx.wsReconnectEnabled) return
-      if (ctx.ws && ctx.ws.readyState === WebSocket.OPEN) {
-        try { ctx.ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {}
-        return
-      }
-      if (!ctx.ws) {
-        if (ctx.reconnectTimer) {
-          clearTimeout(ctx.reconnectTimer)
-          ctx.reconnectTimer = null
-        }
-        ctx.reconnectAttempt = 0
-        connectWS(true)
-      }
+      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN })
     }
     function onTerminalPageShow(event) {
       if (event.persisted) wakeTerminalWS()

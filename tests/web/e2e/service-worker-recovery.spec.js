@@ -1,6 +1,7 @@
-// e2e/service-worker-recovery.spec.js -- network-loss recovery through the
-// production service worker. EventSource only retries network failures; a
-// synthetic HTTP error permanently closes the stream.
+// e2e/service-worker-recovery.spec.js -- network-loss recovery alongside the
+// production service worker. sw.js lets /events/* bypass directly to the
+// network so EventSource only retries native network failures and never pins
+// an old worker in "waiting".
 
 import { test, expect } from '@playwright/test'
 import { expandSeededCollapsedGroups } from '../helpers/seededSidebar.js'
@@ -340,5 +341,80 @@ test.describe('service worker SSE recovery', () => {
         .sort()),
       { timeout: 5000 },
     ).toEqual(['/events/command-center', '/events/menu'])
+  })
+
+  test('recycles stalled CONNECTING and bfcache-restored streams on wake while leaving healthy OPEN streams alone', async ({ page }) => {
+    await page.addInitScript(() => {
+      class ControlledEventSource {
+        static CONNECTING = 0
+        static OPEN = 1
+        static CLOSED = 2
+
+        constructor(url) {
+          this.url = url
+          this.readyState = ControlledEventSource.OPEN
+          this.listeners = new Map()
+          window.__controlledSSE.push(this)
+        }
+
+        addEventListener(type, listener) {
+          const listeners = this.listeners.get(type) || []
+          listeners.push(listener)
+          this.listeners.set(type, listeners)
+        }
+
+        close() { this.readyState = ControlledEventSource.CLOSED }
+
+        emit(type) {
+          for (const listener of this.listeners.get(type) || []) listener({})
+        }
+      }
+
+      window.__controlledSSE = []
+      window.EventSource = ControlledEventSource
+      const nativeFetch = window.fetch.bind(window)
+      window.__sseWakeProbes = []
+      window.fetch = async (...args) => {
+        const rawURL = typeof args[0] === 'string' ? args[0] : args[0]?.url
+        const path = rawURL && new URL(rawURL, location.href).pathname
+        if (!path?.startsWith('/events/')) return nativeFetch(...args)
+        window.__sseWakeProbes.push(path)
+        return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+    })
+
+    await page.goto('/')
+    await page.waitForFunction(() => window.__controlledSSE.length === 2)
+
+    // Healthy OPEN streams on a short visibility wake must not be recycled.
+    await page.evaluate(() => {
+      const [menu] = window.__controlledSSE
+      menu.emit('open')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.waitForTimeout(150)
+    expect(await page.evaluate(() => window.__sseWakeProbes.length)).toBe(0)
+
+    // A stalled CONNECTING menu stream is recycled on visibility wake.
+    await page.evaluate(() => {
+      const menu = window.__controlledSSE.find(s => new URL(s.url, location.href).pathname === '/events/menu')
+      menu.readyState = 0
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(
+      () => page.evaluate(() => window.__controlledSSE.length),
+      { timeout: 5000 },
+    ).toBe(3)
+
+    // A bfcache restore (pageshow persisted) recycles both streams.
+    await page.evaluate(() => {
+      const ev = new Event('pageshow')
+      Object.defineProperty(ev, 'persisted', { value: true })
+      window.dispatchEvent(ev)
+    })
+    await expect.poll(
+      () => page.evaluate(() => window.__controlledSSE.length),
+      { timeout: 5000 },
+    ).toBe(5)
   })
 })

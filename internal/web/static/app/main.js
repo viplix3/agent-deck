@@ -16,6 +16,7 @@ import {
 import { addToast } from './Toast.js'
 import { initPush } from './push.js'
 import { startSessionVisitAck } from './sessionVisitAck.js'
+import { shouldRecycleSSESource, isHiddenHideStale } from './sseWake.js'
 
 // ---------- Auth token extraction ----------
 
@@ -155,18 +156,11 @@ function wakeSSERecovery(force = false) {
   // Mobile browsers often leave suspended or broken SSE streams in CONNECTING
   // (or half-open OPEN across sleep/bfcache) instead of CLOSED. Recycle those
   // on wake so the topbar/footer status does not stay stuck on disconnected.
-  if (
-    _menuSource &&
-    _menuSource.readyState !== EventSource.CLOSED &&
-    (force || _menuSource.readyState === EventSource.CONNECTING || connectionSignal.value !== 'connected')
-  ) {
+  const conn = connectionSignal.value
+  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force })) {
     _menuSource.close()
   }
-  if (
-    _ccSource &&
-    _ccSource.readyState !== EventSource.CLOSED &&
-    (force || _ccSource.readyState === EventSource.CONNECTING)
-  ) {
+  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force })) {
     _ccSource.close()
   }
   if (closedSSESources(true).length === 0) return
@@ -319,7 +313,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     const hiddenMs = _sseHiddenAt ? Date.now() - _sseHiddenAt : 0
     _sseHiddenAt = 0
-    wakeSSERecovery(hiddenMs >= 15000)
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    wakeSSERecovery(isHiddenHideStale(hiddenMs, coarse))
   }
 })
 
