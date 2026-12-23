@@ -16,6 +16,7 @@ import {
 import { addToast } from './Toast.js'
 import { initPush } from './push.js'
 import { startSessionVisitAck } from './sessionVisitAck.js'
+import { shouldRecycleSSESource, isHiddenHideStale } from './sseWake.js'
 
 // ---------- Auth token extraction ----------
 
@@ -54,6 +55,7 @@ let _sseRecoveryAbort = null
 let _sseRecoveryGeneration = 0
 let _sseRecoveryAttempt = 0
 let _sseTerminalFailures = new WeakSet()
+let _sseHiddenAt = 0
 
 function closedSSESources(includeTerminal = false) {
   const closed = []
@@ -149,7 +151,19 @@ function markSSEHealthy() {
   if (closedSSESources().length === 0) _sseRecoveryAttempt = 0
 }
 
-function wakeSSERecovery() {
+function wakeSSERecovery(force = false) {
+  if (!_menuSource && !_ccSource) return
+  // Mobile browsers often leave suspended or broken SSE streams in CONNECTING
+  // (or half-open OPEN across sleep/bfcache) instead of CLOSED. Recycle those
+  // on wake so the topbar/footer status does not stay stuck on disconnected.
+  const conn = connectionSignal.value
+  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force })) {
+    _menuSource.close()
+    connectionSignal.value = 'connecting'
+  }
+  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force })) {
+    _ccSource.close()
+  }
   if (closedSSESources(true).length === 0) return
   _sseRecoveryGeneration += 1
   if (_sseRecoveryTimer) clearTimeout(_sseRecoveryTimer)
@@ -171,6 +185,11 @@ export function startSSE() {
 
   const source = new EventSource(url)
   _menuSource = source
+
+  source.addEventListener('open', () => {
+    markSSEHealthy()
+    connectionSignal.value = 'connected'
+  })
 
   // CRITICAL: The Go server emits SSE events with event type "menu"
   // (see handlers_events.go: writeSSEEvent(w, flusher, "menu", snapshot))
@@ -283,9 +302,21 @@ export function startCommandCenterSSE() {
   // stream; we don't flip it here to avoid fighting the menu reconnect logic.
 }
 
-window.addEventListener('online', wakeSSERecovery)
+window.addEventListener('online', () => wakeSSERecovery(false))
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) wakeSSERecovery(true)
+})
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') wakeSSERecovery()
+  if (document.visibilityState === 'hidden') {
+    _sseHiddenAt = Date.now()
+    return
+  }
+  if (document.visibilityState === 'visible') {
+    const hiddenMs = _sseHiddenAt ? Date.now() - _sseHiddenAt : 0
+    _sseHiddenAt = 0
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    wakeSSERecovery(isHiddenHideStale(hiddenMs, coarse))
+  }
 })
 
 // ---------- Initial menu load + SSE kick-off ----------

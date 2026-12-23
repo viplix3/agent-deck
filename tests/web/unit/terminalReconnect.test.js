@@ -113,3 +113,77 @@ describe('terminalReconnect: one stopped-then-started sequence', () => {
     expect(n).toBe(0)
   })
 })
+
+describe('terminalReconnect: mobile wake and pong deadline', () => {
+  it('null ws with pending backoff cancels timer, resets attempt, and reconnects immediately', async () => {
+    const { wakeTerminalConnection } = await reconnect()
+    let connected = 0
+    let timerFired = false
+    const ctx = {
+      ws: null,
+      wsReconnectEnabled: true,
+      reconnectAttempt: 4,
+      reconnectTimer: setTimeout(() => { timerFired = true }, 200),
+      pongTimer: null,
+    }
+    expect(wakeTerminalConnection(ctx, (reconnecting) => {
+      expect(reconnecting).toBe(true)
+      connected += 1
+    })).toBe('reconnecting')
+    expect(ctx.reconnectTimer).toBeNull()
+    expect(ctx.reconnectAttempt).toBe(0)
+    expect(connected).toBe(1)
+    await new Promise((r) => setTimeout(r, 250))
+    expect(timerFired).toBe(false)
+  })
+
+  it('OPEN ws that is not yet attached returns pending without pinging or closing', async () => {
+    const { wakeTerminalConnection } = await reconnect()
+    const sent = []
+    let closed = 0
+    const attachingWS = { readyState: 1, send: (m) => sent.push(m), close: () => { closed += 1 } }
+    const ctx = { ws: attachingWS, terminalAttached: false, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(ctx, () => {}, { timeoutMs: 25 })).toBe('pending')
+    expect(sent).toEqual([])
+    expect(ctx.pongTimer).toBeNull()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closed).toBe(0)
+  })
+
+  it('attached OPEN ws stays open when pong clears timer, and reconnects directly on deadline or send error', async () => {
+    const { wakeTerminalConnection, clearTerminalPongTimer } = await reconnect()
+    const sent = []
+    let healthyReconnects = 0
+    const healthyWS = { readyState: 1, send: (m) => sent.push(m), close: () => {} }
+    const healthyCtx = { ws: healthyWS, terminalAttached: true, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(healthyCtx, () => { healthyReconnects += 1 }, { timeoutMs: 30 })).toBe('pinged')
+    expect(sent).toEqual([JSON.stringify({ type: 'ping' })])
+    clearTerminalPongTimer(healthyCtx)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(healthyReconnects).toBe(0)
+
+    // Half-open dead socket: pong deadline must call connectWS(true) directly
+    // rather than waiting on browser ws.close() timeout (~60s in Chromium).
+    let deadReconnects = 0
+    const deadWS = { readyState: 1, send: () => {}, close: () => {} }
+    const deadCtx = { ws: deadWS, terminalAttached: true, wsReconnectEnabled: true, reconnectAttempt: 3, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(deadCtx, (reconnecting) => {
+      expect(reconnecting).toBe(true)
+      deadReconnects += 1
+    }, { timeoutMs: 25 })).toBe('pinged')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(deadReconnects).toBe(1)
+    expect(deadCtx.reconnectAttempt).toBe(0)
+
+    // Send failure on an OPEN socket also triggers immediate connectWS(true).
+    let errReconnects = 0
+    const errWS = { readyState: 1, send: () => { throw new Error('broken pipe') }, close: () => {} }
+    const errCtx = { ws: errWS, terminalAttached: true, wsReconnectEnabled: true, reconnectAttempt: 2, reconnectTimer: null, pongTimer: null }
+    expect(wakeTerminalConnection(errCtx, (reconnecting) => {
+      expect(reconnecting).toBe(true)
+      errReconnects += 1
+    })).toBe('reconnecting')
+    expect(errReconnects).toBe(1)
+    expect(errCtx.reconnectAttempt).toBe(0)
+  })
+})

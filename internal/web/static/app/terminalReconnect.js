@@ -47,3 +47,62 @@ export function shouldReattach(prev, next, halted) {
   if (next.started !== prev.started) return true
   return isLiveStatus(next.status) && !isLiveStatus(prev.status)
 }
+
+export const WAKE_PONG_TIMEOUT_MS = 4000
+
+export function clearTerminalPongTimer(ctx) {
+  if (ctx && ctx.pongTimer) {
+    clearTimeout(ctx.pongTimer)
+    ctx.pongTimer = null
+  }
+}
+
+// wakeTerminalConnection recovers a terminal WebSocket after mobile sleep,
+// network change, or bfcache restore: reconnects immediately if waiting on
+// backoff, or sends a ping with a bounded pong deadline to detect half-open
+// sockets that still report OPEN.
+export function wakeTerminalConnection(
+  ctx,
+  connectWS,
+  { cancelled = false, openState = 1, timeoutMs = WAKE_PONG_TIMEOUT_MS } = {},
+) {
+  if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
+  const reconnectNow = () => {
+    if (ctx.reconnectTimer) {
+      clearTimeout(ctx.reconnectTimer)
+      ctx.reconnectTimer = null
+    }
+    ctx.reconnectAttempt = 0
+    connectWS(true)
+  }
+  if (ctx.ws && ctx.ws.readyState === openState) {
+    // Do not ping or tear down a socket that is still completing its initial
+    // attach (for example a remote SSH handshake before the server starts its
+    // WS read loop).
+    if (!ctx.terminalAttached) return 'pending'
+    const ws = ctx.ws
+    try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
+      clearTerminalPongTimer(ctx)
+      reconnectNow()
+      return 'reconnecting'
+    }
+    if (!ctx.pongTimer) {
+      ctx.pongTimer = setTimeout(() => {
+        ctx.pongTimer = null
+        // On a half-open TCP socket, ws.close() alone waits up to ~60s for a
+        // server Close frame before firing close. Call connectWS(true) directly
+        // so it closes/replaces ctx.ws immediately (the old socket's onWsClose
+        // exits on its ctx.ws !== ws guard).
+        if (ctx.ws === ws && ctx.wsReconnectEnabled) {
+          reconnectNow()
+        }
+      }, timeoutMs)
+    }
+    return 'pinged'
+  }
+  if (!ctx.ws) {
+    reconnectNow()
+    return 'reconnecting'
+  }
+  return 'pending'
+}
