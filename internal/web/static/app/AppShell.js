@@ -18,7 +18,7 @@ import { TweaksPanel } from './TweaksPanel.js'
 import { PANES, resolvePane } from './paneRegistry.js'
 import { Icon, ICONS } from './icons.js'
 import {
-  menuModelSignal, sidebarRowsSignal, isGroupOpen, toggleGroupOpen,
+  menuModelSignal, sidebarNavRowsSignal, sidebarRemoteSectionsSignal, isGroupOpen, toggleGroupOpen,
   openCreateSessionForGroup, openCreateSessionForRemote, openRenameGroupDialog, currentGroupPath,
 } from './dataModel.js'
 import { parseRemoteSessionKey, remoteSessionKey } from './phoneList.js'
@@ -363,7 +363,7 @@ export function AppShell() {
   // while the user is typing in an input/textarea/select/contenteditable.
   useEffect(() => {
     // Scroll the newly selected row into view. Rows carry data-row-key
-    // matching sidebarRowsSignal keys (Sidebar.js).
+    // matching sidebarNavRowsSignal keys (Sidebar.js).
     const revealRow = (key) => {
       const el = document.querySelector(`[data-row-key="${CSS.escape(key)}"]`)
       if (el && typeof el.scrollIntoView === 'function') {
@@ -372,11 +372,11 @@ export function AppShell() {
     }
 
     // Move the selection by `delta` through the sidebar's RENDERED rows —
-    // group headers included, collapse state and filters honored. Walking
-    // the raw session array (the previous behavior) could land on a row
-    // hidden inside a collapsed group or filtered off screen.
+    // group headers and remote sessions included, collapse state and filters
+    // honored. Walking the raw session array (the previous behavior) could
+    // land on a row hidden inside a collapsed group or filtered off screen.
     const moveFocus = (delta) => {
-      const rows = sidebarRowsSignal.value
+      const rows = sidebarNavRowsSignal.value
       if (rows.length === 0) return
 
       const groupPath = selectedGroupSignal.value
@@ -415,6 +415,11 @@ export function AppShell() {
       const id = selectedIdSignal.value
       if (!id) return null
       return sessions.find(s => s.id === id) || null
+    }
+    // The selection is a listed remote row (online, non-stale host); like local rows, one in a collapsed section still opens.
+    const remoteRowSelected = () => {
+      const id = selectedIdSignal.value
+      return !!id && sidebarRemoteSectionsSignal.value.some(sec => sec.rows.some(r => r.id === id))
     }
     const closeAllModals = () => {
       paletteOpenSignal.value = false
@@ -506,6 +511,9 @@ export function AppShell() {
         if (s) {
           e.preventDefault()
           selectSession(s.id)
+          activeTabSignal.value = 'terminal'
+        } else if (remoteRowSelected()) {
+          e.preventDefault()
           activeTabSignal.value = 'terminal'
         }
       } else if (e.key === 'n' && mutationsEnabledSignal.value) {

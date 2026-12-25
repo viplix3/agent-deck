@@ -96,6 +96,11 @@ effect(() => {
 // user does. Session-scoped, as before.
 export const sidebarFilterSignal = signal('')
 
+// Remote section collapse map: { [remoteName]: true } while collapsed. Lifted
+// out of Sidebar.js useState for the same reason as the filter: keyboard nav
+// must skip the rows a collapsed section hides. Session-scoped, as before.
+export const remoteClosedSignal = signal({})
+
 // Group collapse map: { [groupPath]: false }. Only collapsed groups appear;
 // an absent entry means open (the predicate Sidebar.js already used).
 //
