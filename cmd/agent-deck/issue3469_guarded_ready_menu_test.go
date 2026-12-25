@@ -165,6 +165,8 @@ func TestIssue3469_GuardedSendAtCodexMenuRefusesUntyped(t *testing.T) {
 			}
 			if reason, _ := result["error"].(string); !strings.Contains(reason, "no keys typed") {
 				t.Fatalf("error=%q does not say nothing was typed", reason)
+			} else if strings.Contains(reason, "--queue") {
+				t.Fatalf("error=%q tells the queue's own child to use --queue", reason)
 			}
 			if outcome, _ := classifyChild(result, 1); outcome != childNotSent {
 				t.Fatalf("queue outcome=%v, want not sent; verdict=%v", outcome, result)

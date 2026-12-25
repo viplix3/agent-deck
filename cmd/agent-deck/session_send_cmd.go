@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -334,7 +335,11 @@ func handleSessionSend(profile string, args []string) {
 		enabled:    !*noTag && !*queueWorker && sendTagsEnabled(),
 		draft:      *draft,
 	})
-	if *queue && (*wait || *stream || *draft || *noWait || *deferIfBusy) {
+	queueRefused := *wait || *stream || *draft || *noWait || *deferIfBusy
+	// A refusal names --queue only to a caller that can use it: not with the
+	// flags --queue is refused with, nor to the queue's own child.
+	offerQueue := !queueRefused && !*queueWorker
+	if *queue && queueRefused {
 		out.Error("--queue is incompatible with --wait, --stream, --draft, --no-wait and --defer-if-busy", ErrCodeInvalidOperation)
 		exitCLI(2)
 	}
@@ -472,6 +477,9 @@ func handleSessionSend(profile string, args []string) {
 	}
 	failReady := func(err error) {
 		msg, code, delivery := readyFailure(inst.Title, err)
+		if delivery == deliveryMenuOpen && offerQueue {
+			msg += "; " + questionQueueHint
+		}
 		if delivery == deliveryNotReady {
 			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
 		}
@@ -817,6 +825,9 @@ func handleSessionSend(profile string, args []string) {
 		extra["session_title"] = inst.Title
 		if held {
 			extra["held"] = refused.Hold
+		}
+		if offerQueue {
+			sendErr = withQuestionQueueHint(sendRes, sendErr)
 		}
 		switch sendRes.delivery {
 		case deliveryTypedNotSubmitted:
@@ -1641,6 +1652,30 @@ func sendRefusedUntyped(res sendDeliveryResult) bool {
 		return res.untyped
 	}
 	return false
+}
+
+// questionQueueHint ends a `session send` refusal that typed nothing at an
+// open question or menu, as the refusal at a busy tool ends: --queue
+// delivers the message once the question is answered.
+const questionQueueHint = "use --queue or try again once it is answered"
+
+// questionOpenRe matches the refusals of the input gate and the composer
+// guard that a question in the session caused, not a draft or a busy tool.
+var questionOpenRe = regexp.MustCompile(`question (?:is|may be) open in the session|waiting for you in the session`)
+
+// withQuestionQueueHint is err ending in questionQueueHint when res is a
+// refusal that typed nothing at an open question or menu, else err. An input
+// box holding an earlier unsent agent-deck message gets none: a queued copy
+// could arrive next to it.
+func withQuestionQueueHint(res sendDeliveryResult, err error) error {
+	if err == nil || !sendRefusedUntyped(res) || strings.Contains(err.Error(), "--queue") ||
+		res.composerHolds == composerHoldsAgentDeckResidue || res.composerHolds == composerHoldsAgentDeckResidueUnverified {
+		return err
+	}
+	if res.delivery != deliveryMenuOpen && !questionOpenRe.MatchString(err.Error()) {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, questionQueueHint)
 }
 
 func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
