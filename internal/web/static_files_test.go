@@ -372,6 +372,13 @@ func TestTerminalPanelWakesWebSocketOnResume(t *testing.T) {
 			t.Errorf("TerminalPanel.js missing %q", want)
 		}
 	}
+	// A pong deadline belongs to one socket. wakeTerminalConnection arms a
+	// deadline only when none is pending, so connectWS must drop the previous
+	// socket's timer before the new socket can get its own.
+	if _, after, ok := strings.Cut(body, "function connectWS(reconnecting) {"); !ok ||
+		!strings.HasPrefix(strings.TrimSpace(after), "clearTerminalPongTimer(ctx)") {
+		t.Errorf("connectWS must start with clearTerminalPongTimer(ctx)")
+	}
 }
 
 // The menu and command-center EventSource streams must recover the same

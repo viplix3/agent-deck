@@ -401,6 +401,7 @@ export function TerminalPanel() {
     }
 
     function connectWS(reconnecting) {
+      clearTerminalPongTimer(ctx)
       if (ctx.ws) { ctx.ws.close(); ctx.ws = null }
       ctx.terminalAttached = false
       ctx.wsReconnectEnabled = true
