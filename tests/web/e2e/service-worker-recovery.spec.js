@@ -416,4 +416,62 @@ test.describe('service worker SSE recovery', () => {
       { timeout: 5000 },
     ).toBe(5)
   })
+
+  test('a wake recycle refused by the server shows disconnected, not connecting', async ({ page }) => {
+    await page.addInitScript(() => {
+      class ControlledEventSource {
+        static CONNECTING = 0
+        static OPEN = 1
+        static CLOSED = 2
+
+        constructor(url) {
+          this.url = url
+          this.readyState = ControlledEventSource.OPEN
+          this.listeners = new Map()
+          window.__controlledSSE.push(this)
+        }
+
+        addEventListener(type, listener) {
+          const listeners = this.listeners.get(type) || []
+          listeners.push(listener)
+          this.listeners.set(type, listeners)
+        }
+
+        close() { this.readyState = ControlledEventSource.CLOSED }
+
+        emit(type) {
+          for (const listener of this.listeners.get(type) || []) listener({})
+        }
+      }
+
+      window.__controlledSSE = []
+      window.EventSource = ControlledEventSource
+      const nativeFetch = window.fetch.bind(window)
+      window.__sseWakeProbes = []
+      window.fetch = async (...args) => {
+        const rawURL = typeof args[0] === 'string' ? args[0] : args[0]?.url
+        const path = rawURL && new URL(rawURL, location.href).pathname
+        if (!path?.startsWith('/events/')) return nativeFetch(...args)
+        window.__sseWakeProbes.push(path)
+        // The token expired while the phone slept: a terminal probe result.
+        return new Response('', { status: 401 })
+      }
+    })
+    const connection = () => page.evaluate(async () => (await import('/static/app/state.js')).connectionSignal.value)
+
+    await page.goto('/')
+    await page.waitForFunction(() => window.__controlledSSE.length === 2)
+    await page.evaluate(() => window.__controlledSSE[0].emit('open'))
+    await expect.poll(connection).toBe('connected')
+
+    // The menu stream stalled in CONNECTING; the wake recycles it and probes.
+    await page.evaluate(() => {
+      const menu = window.__controlledSSE.find(s => new URL(s.url, location.href).pathname === '/events/menu')
+      menu.readyState = 0
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect.poll(() => page.evaluate(() => window.__sseWakeProbes), { timeout: 5000 }).toContain('/events/menu')
+    await expect.poll(connection, { timeout: 5000 }).toBe('disconnected')
+    expect(await page.evaluate(() => window.__controlledSSE.length)).toBe(2)
+  })
 })

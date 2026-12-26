@@ -126,6 +126,8 @@ function scheduleSSERecovery(delay) {
       if (outcomes[i] === 'transient') continue
       if (outcomes[i] !== 'ready') {
         _sseTerminalFailures.add(source)
+        // A wake recycle set 'connecting' and closed the stream silently.
+        if (kind === 'menu' && _menuSource === source) connectionSignal.value = 'disconnected'
         continue
       }
 
