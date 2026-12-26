@@ -106,11 +106,28 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     for (const p of ['/events/menu', '/events/command-center', '/ws/session/1', '/ws/remotes/h/sessions/1']) {
       let responded = false
       sw.listeners.fetch({
-        request: { method: 'GET', url: 'https://hub.example' + p, mode: 'cors' },
+        request: { method: 'GET', url: 'https://hub.example' + p, mode: 'cors', headers: new Headers() },
         respondWith: () => { responded = true },
       })
       expect(responded).toBe(false)
     }
+  })
+
+  it('never intercepts text/event-stream requests on other routes', () => {
+    const sw = loadSW()
+    const intercepted = (path, accept) => {
+      let responded = false
+      sw.listeners.fetch({
+        request: { method: 'GET', url: 'https://hub.example' + path, mode: 'cors', headers: new Headers({ Accept: accept }) },
+        respondWith: () => { responded = true },
+      })
+      return responded
+    }
+    // EventSource always sends Accept: text/event-stream.
+    expect(intercepted('/api/costs/stream', 'text/event-stream')).toBe(false)
+    expect(intercepted('/api/sessions/s1/timeline/stream?after=end', 'text/event-stream')).toBe(false)
+    // Ordinary API calls keep the worker's offline 503 fallback.
+    expect(intercepted('/api/menu', 'application/json')).toBe(true)
   })
 
   it('fetches versioned boot.js?v= online, falls back to precached boot.js offline, and skips caching 206/redirected', async () => {
@@ -124,7 +141,7 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     sw.setFetch(async () => new sw.FakeResponse('fresh:boot-v2', { status: 200 }))
     let onlineBootPromise = null
     sw.listeners.fetch({
-      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=newtag2222222222', mode: 'cors' },
+      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=newtag2222222222', mode: 'cors', headers: new Headers() },
       respondWith: (p) => { onlineBootPromise = p },
     })
     expect((await onlineBootPromise).body).toBe('fresh:boot-v2')
@@ -133,7 +150,7 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     sw.setFetch(async () => { throw new Error('offline') })
     let offlineBootPromise = null
     sw.listeners.fetch({
-      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=offline333333333', mode: 'cors' },
+      request: { method: 'GET', url: 'https://hub.example/static/app/boot.js?v=offline333333333', mode: 'cors', headers: new Headers() },
       respondWith: (p) => { offlineBootPromise = p },
     })
     expect((await offlineBootPromise).body).toBe('cached:/static/app/boot.js')
@@ -141,7 +158,7 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     sw.setFetch(async () => new sw.FakeResponse('part', { status: 206 }))
     let p206 = null
     sw.listeners.fetch({
-      request: { method: 'GET', url: 'https://hub.example/static/fonts/a.woff2', mode: 'cors' },
+      request: { method: 'GET', url: 'https://hub.example/static/fonts/a.woff2', mode: 'cors', headers: new Headers() },
       respondWith: (p) => { p206 = p },
     })
     await p206
@@ -150,7 +167,7 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     sw.setFetch(async () => new sw.FakeResponse('redir', { status: 200, redirected: true }))
     let pRedir = null
     sw.listeners.fetch({
-      request: { method: 'GET', url: 'https://hub.example/static/redir.js', mode: 'cors' },
+      request: { method: 'GET', url: 'https://hub.example/static/redir.js', mode: 'cors', headers: new Headers() },
       respondWith: (p) => { pRedir = p },
     })
     await pRedir

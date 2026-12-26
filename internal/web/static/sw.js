@@ -59,13 +59,15 @@ self.addEventListener("fetch", (event) => {
     return
   }
 
-  // Never intercept long-lived EventSource (/events/) or WebSocket (/ws/)
-  // streams inside the Service Worker: holding open streaming FetchEvents
-  // deadlocks newer SW versions in "waiting" even after skipWaiting(), and
-  // mobile OS worker suspension tears down SW-proxied SSE streams.
+  // Never proxy long-lived streams through the worker: /events/, /ws/ and
+  // any EventSource (Accept: text/event-stream, e.g. /api/costs/stream) go
+  // straight to the network. A stream answered through respondWith() kept
+  // an upgraded worker "waiting" even after skipWaiting() (e2e: "an
+  // upgraded worker activates while the app streams are open").
   if (
     url.pathname.startsWith("/events/") ||
-    url.pathname.startsWith("/ws/")
+    url.pathname.startsWith("/ws/") ||
+    (req.headers.get("accept") || "").includes("text/event-stream")
   ) {
     return
   }

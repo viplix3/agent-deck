@@ -1,7 +1,8 @@
 // e2e/service-worker-recovery.spec.js -- network-loss recovery alongside the
-// production service worker. sw.js lets /events/* bypass directly to the
-// network so EventSource only retries native network failures and never pins
-// an old worker in "waiting".
+// production service worker. sw.js lets EventSource streams (/events/* and
+// any Accept: text/event-stream) bypass it to the network, so EventSource only
+// retries native network failures and never pins an upgraded worker in
+// "waiting".
 
 import { test, expect } from '@playwright/test'
 import { expandSeededCollapsedGroups } from '../helpers/seededSidebar.js'
